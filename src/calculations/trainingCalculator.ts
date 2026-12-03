@@ -892,8 +892,6 @@ export function generateWeeklyMicrocycle(
   let targetRaceDistKm = 10;
   if (profile.targetDistance === '5km') targetRaceDistKm = 5;
   else if (profile.targetDistance === '10km') targetRaceDistKm = 10;
-  else if (profile.targetDistance === '21km') targetRaceDistKm = 21.1;
-  else if (profile.targetDistance === '42km') targetRaceDistKm = 42.2;
   else if (profile.targetDistance === 'outro' && profile.customDistanceKm) {
     targetRaceDistKm = profile.customDistanceKm;
   }
@@ -1033,8 +1031,6 @@ export function createTrainingPlan(
   let targetDistanceKm = 10;
   if (profile.targetDistance === '5km') targetDistanceKm = 5;
   else if (profile.targetDistance === '10km') targetDistanceKm = 10;
-  else if (profile.targetDistance === '21km') targetDistanceKm = 21.1;
-  else if (profile.targetDistance === '42km') targetDistanceKm = 42.2;
   else if (profile.targetDistance === 'outro' && profile.customDistanceKm) {
     targetDistanceKm = profile.customDistanceKm;
   }

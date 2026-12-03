@@ -355,7 +355,7 @@ export const Onboarding: React.FC<OnboardingProps> = ({ onComplete }) => {
                   </div>
                   <div className="bg-[#181818] p-2.5 rounded-xl border border-[#262626]">
                     <div className="font-bold text-[#FF5500]">Objetivo Alvo</div>
-                    <div className="text-[#AAAAAA] mt-0.5">5km, 10km, Meia (21k) ou Maratona (42k).</div>
+                    <div className="text-[#AAAAAA] mt-0.5">5km, 10km ou distância personalizada.</div>
                   </div>
                   <div className="bg-[#181818] p-2.5 rounded-xl border border-[#262626]">
                     <div className="font-bold text-[#FF5500]">Histórico e Nível</div>
@@ -962,8 +962,6 @@ export const Onboarding: React.FC<OnboardingProps> = ({ onComplete }) => {
                 {[
                   { id: '5km', label: '5 KM', sub: 'Velocidade & VO₂max' },
                   { id: '10km', label: '10 KM', sub: 'Limiar & Volume' },
-                  { id: '21km', label: '21 KM (Meia)', sub: 'Resistência & Sustentação' },
-                  { id: '42km', label: '42 KM (Maratona)', sub: 'Volume & Especificidade' },
                   { id: 'outro', label: 'OUTRA DISTÂNCIA', sub: 'Personalizado' },
                 ].map((dist) => (
                   <button
@@ -971,6 +969,8 @@ export const Onboarding: React.FC<OnboardingProps> = ({ onComplete }) => {
                     type="button"
                     onClick={() => setTargetDistance(dist.id as TargetDistance)}
                     className={`p-3 text-left rounded-xl border transition-all ${
+                      dist.id === 'outro' ? 'col-span-2 ' : ''
+                    }${
                       targetDistance === dist.id
                         ? 'bg-[#1c1c1c] border-[#FF5500] text-white shadow-md'
                         : 'bg-[#141414] border-[#262626] text-[#AFAFAF]'

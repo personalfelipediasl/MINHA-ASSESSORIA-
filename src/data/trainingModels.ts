@@ -11,7 +11,7 @@ export interface IntervalModelDefinition {
   workDurationSec: number;
   recoveryDurationSec: number;
   minLevel: 'iniciante' | 'intermediario' | 'avancado';
-  bestForDistances: ('5km' | '10km' | '21km' | '42km')[];
+  bestForDistances: ('5km' | '10km')[];
 }
 
 export const INTERVAL_MODELS: IntervalModelDefinition[] = [
@@ -26,7 +26,7 @@ export const INTERVAL_MODELS: IntervalModelDefinition[] = [
     workDurationSec: 240,
     recoveryDurationSec: 180,
     minLevel: 'iniciante',
-    bestForDistances: ['5km', '10km', '21km', '42km'],
+    bestForDistances: ['5km', '10km'],
   },
   {
     id: 'model_2_2x1',
@@ -39,7 +39,7 @@ export const INTERVAL_MODELS: IntervalModelDefinition[] = [
     workDurationSec: 120,
     recoveryDurationSec: 60,
     minLevel: 'intermediario',
-    bestForDistances: ['5km', '10km', '21km'],
+    bestForDistances: ['5km', '10km'],
   },
   {
     id: 'model_3_1x2',
@@ -65,7 +65,7 @@ export const INTERVAL_MODELS: IntervalModelDefinition[] = [
     workDurationSec: 10,
     recoveryDurationSec: 50,
     minLevel: 'iniciante',
-    bestForDistances: ['5km', '10km', '21km'],
+    bestForDistances: ['5km', '10km'],
   },
   {
     id: 'model_5_15x15',
@@ -91,7 +91,7 @@ export const INTERVAL_MODELS: IntervalModelDefinition[] = [
     workDurationSec: 30,
     recoveryDurationSec: 30,
     minLevel: 'intermediario',
-    bestForDistances: ['5km', '10km', '21km'],
+    bestForDistances: ['5km', '10km'],
   },
 ];
 

@@ -9,7 +9,6 @@ import {
 } from '../../types';
 import { speedToPace } from '../../calculations/vo2Calculator';
 import { getVAMFromTest } from '../../calculations/paceCalculator';
-import { PaceGoalsWidget } from './PaceGoalsWidget';
 import { InstallModal } from './InstallModal';
 import {
   Play,
@@ -294,14 +293,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
         </div>
       )}
 
-      {/* 3. CARD: METAS DE PACE & ZONAS FISIOLÓGICAS */}
-      <PaceGoalsWidget
-        test={latestTest}
-        profile={profile}
-        onOpenTestHub={onOpenTestHub}
-      />
-
-      {/* 4. CARD: MEU TREINADOR (Check-in Pré-Treino & Prontidão) */}
+      {/* 3. CARD: MEU TREINADOR (Check-in Pré-Treino & Prontidão) */}
       <div className="bg-[#111111] border border-[#242424] rounded-3xl p-5 md:p-6 space-y-4 shadow-xl relative overflow-hidden">
         <div className="flex items-center justify-between">
           <div className="flex items-center space-x-2.5">
@@ -507,54 +499,6 @@ export const HomeView: React.FC<HomeViewProps> = ({
             </button>
           </div>
         )}
-      </div>
-
-      {/* 6. CARD: MICROCICLO SEMANAL */}
-      <div className="bg-[#111111] border border-[#222222] rounded-3xl p-5 space-y-3">
-        <div className="flex items-center justify-between">
-          <div>
-            <span className="text-[10px] uppercase tracking-widest text-[#AFAFAF] font-mono font-bold">
-              ESTRUTURA DO MICROCICLO
-            </span>
-            <h4 className="text-sm font-extrabold text-white">
-              Semana {currentWeek.weekNumber} de {plan.totalWeeks} ({currentWeek.phaseName})
-            </h4>
-          </div>
-          <button
-            onClick={onGoToPlan}
-            className="text-xs text-[#FF5500] hover:underline font-bold"
-          >
-            Planilha Completa →
-          </button>
-        </div>
-
-        {/* 7 Days Mini Pills */}
-        <div className="grid grid-cols-7 gap-1.5 pt-1">
-          {currentWeek.sessions.map((sess) => {
-            const isToday = todaySession?.id === sess.id;
-            const isCompleted = workoutLogs.some((l) => l.workoutId === sess.id);
-            return (
-              <div
-                key={sess.id}
-                onClick={onGoToPlan}
-                className={`p-2 rounded-xl text-center cursor-pointer transition-all ${
-                  isToday
-                    ? 'bg-[#FF5500] text-black font-extrabold shadow-md'
-                    : isCompleted
-                    ? 'bg-emerald-950/50 border border-emerald-800 text-emerald-300'
-                    : sess.isRestDay
-                    ? 'bg-[#0c0c0c] text-[#555555]'
-                    : 'bg-[#171717] border border-[#252525] text-[#AAAAAA]'
-                }`}
-              >
-                <div className="text-[9px] uppercase font-bold">{sess.dayName.substring(0, 3)}</div>
-                <div className="text-xs font-mono font-bold mt-0.5">
-                  {sess.isRestDay ? 'OFF' : `${sess.estimatedDistanceKm}k`}
-                </div>
-              </div>
-            );
-          })}
-        </div>
       </div>
 
       {/* Welcome Screen Medical Responsibility Disclaimer & Developer Attribution */}

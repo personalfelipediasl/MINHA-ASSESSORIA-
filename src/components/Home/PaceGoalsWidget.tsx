@@ -79,7 +79,7 @@ export const PaceGoalsWidget: React.FC<PaceGoalsWidgetProps> = ({
                 : 'text-[#888888] hover:text-white'
             }`}
           >
-            Provas (5k, 10k, 21k)
+            Provas (3k, 5k, 10k)
           </button>
         </div>
       </div>
@@ -223,7 +223,7 @@ export const PaceGoalsWidget: React.FC<PaceGoalsWidgetProps> = ({
         </div>
       )}
 
-      {/* TAB 2: PROVAS & METAS (5K, 10K, 21K, 42K) */}
+      {/* TAB 2: PROVAS & METAS (3K, 5K, 10K) */}
       {activeTab === 'races' && (
         <div className="space-y-2.5">
           <div className="text-[11px] text-[#777777] flex items-center justify-between px-1 uppercase tracking-wider font-semibold">
@@ -235,9 +235,7 @@ export const PaceGoalsWidget: React.FC<PaceGoalsWidgetProps> = ({
             {raceTargets.map((rt) => {
               const isUserDistance =
                 (profile.targetDistance === '5km' && rt.distanceKm === 5) ||
-                (profile.targetDistance === '10km' && rt.distanceKm === 10) ||
-                (profile.targetDistance === '21km' && rt.distanceKm === 21.0975) ||
-                (profile.targetDistance === '42km' && rt.distanceKm === 42.195);
+                (profile.targetDistance === '10km' && rt.distanceKm === 10);
 
               return (
                 <div

@@ -141,7 +141,7 @@ export function calculatePaceZones(
     {
       zone: 'Z3',
       shortName: 'Moderado',
-      name: 'Ritmo Maratona / Moderado',
+      name: 'Ritmo Moderado',
       tagline: 'Ritmo firme • Respiração rítmica',
       percentVAM: '78% - 86% VAM',
       speedRangeKmH: `${z3MinSpeed} - ${z3MaxSpeed} km/h`,
@@ -238,8 +238,6 @@ export function calculateRacePaceTargets(
     { label: '3 km', km: 3.0, effort: 'Velocidade Máxima Contínua (~100% VAM)' },
     { label: '5 km', km: 5.0, effort: 'Ritmo Forte Sustentado (~95% VAM)' },
     { label: '10 km', km: 10.0, effort: 'Ritmo de Limiar Anaeróbio (~88-90% VAM)' },
-    { label: '21.1 km (Meia Maratona)', km: 21.0975, effort: 'Ritmo Estável Sublimiar (~83-85% VAM)' },
-    { label: '42.2 km (Maratona)', km: 42.195, effort: 'Ritmo de Economia Aeróbia (~75-80% VAM)' },
   ];
 
   return distances.map((d) => {

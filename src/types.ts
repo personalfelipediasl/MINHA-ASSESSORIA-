@@ -4,7 +4,7 @@ export type RunnerLevel = 'iniciante' | 'intermediario' | 'avancado';
 
 export type WeeklyFrequency = 1 | 2 | 3 | 4 | 5 | 6;
 
-export type TargetDistance = '5km' | '10km' | '21km' | '42km' | 'outro';
+export type TargetDistance = '5km' | '10km' | 'outro';
 
 export type TargetGoalType = 'completar' | 'melhorar_tempo' | 'tempo_especifico';
 
