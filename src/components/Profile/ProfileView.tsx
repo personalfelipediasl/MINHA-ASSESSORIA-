@@ -1,11 +1,20 @@
-import React, { useState } from 'react';
-import { UserProfile, calculateAgeFromBirthDate } from '../../types';
+import React, { useState, useEffect } from 'react';
+import { UserProfile, AthleteRecord, calculateAgeFromBirthDate } from '../../types';
 import {
   exportAllData,
   importAllData,
   clearAllLocalData,
   saveProfile,
+  getAllAthletes,
+  deleteAthlete,
+  MAX_ATHLETES,
 } from '../../storage/indexedDB';
+import {
+  generateTrainingPlanPDF,
+  shareTrainingPlanPDF,
+} from '../../services/pdfGenerator';
+import { NewAthleteModal } from './NewAthleteModal';
+import { AthleteDetailsModal } from './AthleteDetailsModal';
 import {
   User,
   Shield,
@@ -20,6 +29,10 @@ import {
   Activity,
   CheckCircle2,
   ChevronLeft,
+  UserPlus,
+  Share2,
+  Eye,
+  Users,
 } from 'lucide-react';
 
 interface ProfileViewProps {
@@ -45,6 +58,39 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   const [showWipeConfirm1, setShowWipeConfirm1] = useState(false);
   const [showWipeConfirm2, setShowWipeConfirm2] = useState(false);
   const [importStatus, setImportStatus] = useState<string | null>(null);
+
+  // Multi-athlete management (up to 20 athletes stored locally)
+  const [athletes, setAthletes] = useState<AthleteRecord[]>([]);
+  const [showNewAthleteModal, setShowNewAthleteModal] = useState(false);
+  const [selectedAthlete, setSelectedAthlete] = useState<AthleteRecord | null>(null);
+  const [confirmDeleteAthleteId, setConfirmDeleteAthleteId] = useState<string | null>(null);
+  const [shareToast, setShareToast] = useState<string | null>(null);
+
+  useEffect(() => {
+    getAllAthletes().then(setAthletes);
+  }, []);
+
+  const handleDeleteAthlete = async (id: string) => {
+    await deleteAthlete(id);
+    setAthletes((prev) => prev.filter((a) => a.id !== id));
+    setConfirmDeleteAthleteId(null);
+  };
+
+  const handleShareAthletePDF = async (athlete: AthleteRecord) => {
+    const res = await shareTrainingPlanPDF(
+      athlete.profile,
+      athlete.plan,
+      athlete.vo2Test,
+      [athlete.vo2Test]
+    );
+    if (res.status === 'shared') {
+      setShareToast(`Planilha de ${athlete.profile.name} compartilhada!`);
+      setTimeout(() => setShareToast(null), 3500);
+    } else if (res.status === 'downloaded') {
+      setShareToast(`PDF de ${athlete.profile.name} baixado para compartilhamento.`);
+      setTimeout(() => setShareToast(null), 3500);
+    }
+  };
 
   const calculatedAge = birthDate ? calculateAgeFromBirthDate(birthDate) : profile.age;
 
@@ -279,6 +325,158 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
         </div>
       </div>
 
+      {/* Athletes Management Card (Up to 20 athletes stored locally) */}
+      <div className="bg-[#111111] border border-[#222222] rounded-3xl p-5 md:p-6 space-y-4 shadow-xl">
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <div className="flex items-center space-x-2 text-xs font-bold text-[#FF5500] uppercase tracking-wider">
+              <Users className="w-4 h-4" />
+              <span>GESTÃO DE ATLETAS</span>
+            </div>
+            <h3 className="text-base font-black text-white mt-0.5">
+              ATLETAS CADASTRADOS ({athletes.length}/{MAX_ATHLETES})
+            </h3>
+            <p className="text-xs text-[#AFAFAF] mt-1">
+              Cadastre até {MAX_ATHLETES} atletas com avaliação de VO₂max e compartilhe a planilha em PDF. Todos os dados ficam salvos neste dispositivo.
+            </p>
+          </div>
+        </div>
+
+        <button
+          id="open-new-athlete-btn"
+          type="button"
+          disabled={athletes.length >= MAX_ATHLETES}
+          onClick={() => setShowNewAthleteModal(true)}
+          className="w-full py-3.5 px-4 bg-[#FF5500] disabled:opacity-40 disabled:pointer-events-none hover:bg-[#FF6600] text-black font-black text-xs tracking-wider uppercase rounded-xl flex items-center justify-center space-x-2 shadow-lg shadow-[#FF5500]/20 transition-transform active:scale-[0.98]"
+        >
+          <UserPlus className="w-4 h-4" />
+          <span>
+            {athletes.length >= MAX_ATHLETES
+              ? `LIMITE DE ${MAX_ATHLETES} ATLETAS ATINGIDO`
+              : 'CADASTRAR NOVO ATLETA'}
+          </span>
+        </button>
+
+        {shareToast && (
+          <div className="p-3 bg-emerald-950/40 border border-emerald-700/60 rounded-xl text-xs text-emerald-300 font-medium text-center">
+            {shareToast}
+          </div>
+        )}
+
+        {athletes.length === 0 ? (
+          <div className="p-4 bg-[#161616] border border-[#242424] rounded-2xl text-center text-xs text-[#888888]">
+            Nenhum atleta adicional cadastrado ainda. Clique no botão acima para registrar o primeiro.
+          </div>
+        ) : (
+          <div className="space-y-3 pt-1">
+            {athletes.map((athlete) => {
+              const isConfirmingDelete = confirmDeleteAthleteId === athlete.id;
+              return (
+                <div
+                  key={athlete.id}
+                  className="p-4 bg-[#161616] border border-[#262626] rounded-2xl space-y-3"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-center space-x-3 min-w-0">
+                      <div className="w-10 h-10 rounded-xl bg-[#202020] border border-[#2e2e2e] flex items-center justify-center text-[#FF5500] font-black text-base font-mono shrink-0">
+                        {athlete.profile.name.charAt(0).toUpperCase()}
+                      </div>
+                      <div className="min-w-0">
+                        <h4 className="text-sm font-black text-white truncate">
+                          {athlete.profile.name}
+                        </h4>
+                        <p className="text-[11px] text-[#AAAAAA] capitalize">
+                          {athlete.profile.age} anos • {athlete.profile.level} •{' '}
+                          <span className="uppercase text-[#FF5500] font-bold">
+                            {athlete.profile.targetDistance === 'outro' && athlete.profile.customDistanceKm
+                              ? `${athlete.profile.customDistanceKm} km`
+                              : athlete.profile.targetDistance}
+                          </span>
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="text-right shrink-0">
+                      <div className="text-xs font-mono font-black text-white">
+                        VO₂ {athlete.vo2Test.vo2max.toFixed(1)}
+                      </div>
+                      <div className="text-[10px] text-[#888888]">
+                        {athlete.profile.weeklyFrequency}x/sem • {athlete.plan.totalWeeks} sem
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Actions */}
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-2 border-t border-[#222222]">
+                    <button
+                      type="button"
+                      onClick={() => setSelectedAthlete(athlete)}
+                      className="py-2 px-2.5 bg-[#1e1e1e] hover:bg-[#282828] border border-[#2e2e2e] text-white rounded-xl text-[11px] font-bold flex items-center justify-center space-x-1.5 transition-colors"
+                    >
+                      <Eye className="w-3.5 h-3.5 text-[#FF5500]" />
+                      <span>Ver Treino</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        generateTrainingPlanPDF(
+                          athlete.profile,
+                          athlete.plan,
+                          athlete.vo2Test,
+                          [athlete.vo2Test]
+                        )
+                      }
+                      className="py-2 px-2.5 bg-[#1e1e1e] hover:bg-[#282828] border border-[#2e2e2e] text-white rounded-xl text-[11px] font-bold flex items-center justify-center space-x-1.5 transition-colors"
+                    >
+                      <Download className="w-3.5 h-3.5 text-[#FF5500]" />
+                      <span>Baixar PDF</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => handleShareAthletePDF(athlete)}
+                      className="py-2 px-2.5 bg-[#FF5500]/15 hover:bg-[#FF5500]/25 border border-[#FF5500]/40 text-[#FF5500] rounded-xl text-[11px] font-bold flex items-center justify-center space-x-1.5 transition-colors"
+                    >
+                      <Share2 className="w-3.5 h-3.5" />
+                      <span>Compartilhar</span>
+                    </button>
+
+                    {!isConfirmingDelete ? (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteAthleteId(athlete.id)}
+                        className="py-2 px-2.5 bg-red-950/30 hover:bg-red-950/60 border border-red-900/40 text-red-300 rounded-xl text-[11px] font-bold flex items-center justify-center space-x-1.5 transition-colors"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Excluir</span>
+                      </button>
+                    ) : (
+                      <div className="flex items-center space-x-1">
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteAthlete(athlete.id)}
+                          className="flex-1 py-2 px-2 bg-red-600 hover:bg-red-700 text-white rounded-xl text-[10px] font-black"
+                        >
+                          Sim
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteAthleteId(null)}
+                          className="flex-1 py-2 px-2 bg-[#252525] text-[#CCCCCC] rounded-xl text-[10px] font-bold"
+                        >
+                          Não
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
       {/* Privacy Guarantee (Section 66) */}
       <div className="p-5 bg-[#111111] border border-[#222222] rounded-3xl space-y-3">
         <div className="flex items-center space-x-2 text-xs font-bold text-white uppercase tracking-wider">
@@ -372,6 +570,24 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           </div>
         )}
       </div>
+      {/* New Athlete Registration Modal */}
+      {showNewAthleteModal && (
+        <NewAthleteModal
+          currentAthletesCount={athletes.length}
+          onClose={() => setShowNewAthleteModal(false)}
+          onAthleteSaved={(saved) => {
+            setAthletes((prev) => [saved, ...prev.filter((a) => a.id !== saved.id)]);
+          }}
+        />
+      )}
+
+      {/* Athlete Plan Details Modal */}
+      {selectedAthlete && (
+        <AthleteDetailsModal
+          athlete={selectedAthlete}
+          onClose={() => setSelectedAthlete(null)}
+        />
+      )}
     </div>
   );
 };

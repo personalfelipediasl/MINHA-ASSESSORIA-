@@ -5,10 +5,13 @@ import {
   WorkoutLog,
   CheckInAssessment,
   AppSettings,
+  AthleteRecord,
 } from '../types';
 
 const DB_NAME = 'MinhaAssessoriaDB';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
+
+export const MAX_ATHLETES = 20;
 
 export const STORES = {
   PROFILE: 'user_profile',
@@ -17,6 +20,7 @@ export const STORES = {
   WORKOUT_LOGS: 'workout_logs',
   CHECK_INS: 'check_ins',
   SETTINGS: 'settings',
+  ATHLETES: 'athletes',
 } as const;
 
 let dbPromise: Promise<IDBDatabase> | null = null;
@@ -52,6 +56,10 @@ export function getDB(): Promise<IDBDatabase> {
       if (!db.objectStoreNames.contains(STORES.SETTINGS)) {
         db.createObjectStore(STORES.SETTINGS, { keyPath: 'id' });
       }
+      if (!db.objectStoreNames.contains(STORES.ATHLETES)) {
+        const athleteStore = db.createObjectStore(STORES.ATHLETES, { keyPath: 'id' });
+        athleteStore.createIndex('createdAt', 'createdAt', { unique: false });
+      }
     };
 
     request.onsuccess = () => {
@@ -74,6 +82,7 @@ const LS_KEYS = {
   LOGS: 'MA_WORKOUT_LOGS_V1',
   CHECK_INS: 'MA_CHECK_INS_V1',
   SETTINGS: 'MA_APP_SETTINGS_V1',
+  ATHLETES: 'MA_ATHLETES_V1',
 };
 
 function safeSetLS(key: string, value: any) {
@@ -401,19 +410,100 @@ export async function saveSettings(settings: AppSettings): Promise<void> {
   } catch {}
 }
 
+// ----------------- ATHLETES (UP TO 20) -----------------
+export async function getAllAthletes(): Promise<AthleteRecord[]> {
+  try {
+    const db = await getDB();
+    const idbAthletes = await new Promise<AthleteRecord[]>((resolve, reject) => {
+      const tx = db.transaction(STORES.ATHLETES, 'readonly');
+      const store = tx.objectStore(STORES.ATHLETES);
+      const req = store.getAll();
+      req.onsuccess = () => {
+        const list = (req.result as AthleteRecord[]).sort(
+          (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+        );
+        resolve(list);
+      };
+      req.onerror = () => reject(req.error);
+    });
+
+    if (idbAthletes && idbAthletes.length > 0) {
+      safeSetLS(LS_KEYS.ATHLETES, idbAthletes);
+      return idbAthletes;
+    }
+  } catch (err) {
+    console.warn('IndexedDB getAllAthletes error, fallback to LS:', err);
+  }
+
+  const lsAthletes = safeGetLS<AthleteRecord[]>(LS_KEYS.ATHLETES) || [];
+  return lsAthletes.sort(
+    (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+  );
+}
+
+export async function saveAthlete(athlete: AthleteRecord): Promise<void> {
+  const existing = await getAllAthletes();
+  const isUpdating = existing.some((a) => a.id === athlete.id);
+  if (!isUpdating && existing.length >= MAX_ATHLETES) {
+    throw new Error(`Limite máximo de ${MAX_ATHLETES} atletas atingido.`);
+  }
+
+  const updatedAthletes = [
+    athlete,
+    ...existing.filter((a) => a.id !== athlete.id),
+  ];
+  safeSetLS(LS_KEYS.ATHLETES, updatedAthletes);
+
+  try {
+    const db = await getDB();
+    return new Promise((resolve) => {
+      const tx = db.transaction(STORES.ATHLETES, 'readwrite');
+      const store = tx.objectStore(STORES.ATHLETES);
+      store.put(athlete);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    });
+  } catch (err) {
+    console.warn('IndexedDB saveAthlete fallback to LocalStorage:', err);
+  }
+}
+
+export async function deleteAthlete(athleteId: string): Promise<void> {
+  const current = safeGetLS<AthleteRecord[]>(LS_KEYS.ATHLETES) || [];
+  safeSetLS(
+    LS_KEYS.ATHLETES,
+    current.filter((a) => a.id !== athleteId)
+  );
+
+  try {
+    const db = await getDB();
+    return new Promise((resolve) => {
+      const tx = db.transaction(STORES.ATHLETES, 'readwrite');
+      const store = tx.objectStore(STORES.ATHLETES);
+      store.delete(athleteId);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    });
+  } catch (err) {
+    console.warn('IndexedDB deleteAthlete fallback to LocalStorage:', err);
+  }
+}
+
 // ----------------- FULL BACKUP / RESTORE / RESET -----------------
 export async function exportAllData() {
   const profile = await getProfile();
   const tests = await getAllVO2Tests();
   const plan = await getTrainingPlan();
   const logs = await getAllWorkoutLogs();
+  const athletes = await getAllAthletes();
   return {
-    version: 1,
+    version: 2,
     exportedAt: new Date().toISOString(),
     profile,
     tests,
     plan,
     logs,
+    athletes,
   };
 }
 
@@ -426,6 +516,9 @@ export async function importAllData(data: any): Promise<void> {
   if (Array.isArray(data.logs)) {
     for (const l of data.logs) await saveWorkoutLog(l);
   }
+  if (Array.isArray(data.athletes)) {
+    for (const a of data.athletes.slice(0, MAX_ATHLETES)) await saveAthlete(a);
+  }
 }
 
 export async function clearAllLocalData(): Promise<void> {
@@ -436,6 +529,7 @@ export async function clearAllLocalData(): Promise<void> {
   safeRemoveLS(LS_KEYS.LOGS);
   safeRemoveLS(LS_KEYS.CHECK_INS);
   safeRemoveLS(LS_KEYS.SETTINGS);
+  safeRemoveLS(LS_KEYS.ATHLETES);
 
   try {
     const db = await getDB();
@@ -446,6 +540,7 @@ export async function clearAllLocalData(): Promise<void> {
       STORES.WORKOUT_LOGS,
       STORES.CHECK_INS,
       STORES.SETTINGS,
+      STORES.ATHLETES,
     ];
 
     await new Promise<void>((resolve, reject) => {

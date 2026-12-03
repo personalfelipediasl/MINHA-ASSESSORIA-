@@ -282,3 +282,15 @@ export interface AppSettings {
   vibration: boolean;
   autoSaveIntervalSec: number;
 }
+
+export interface AthleteRecord {
+  id: string;
+  profile: UserProfile;
+  vo2Test: VO2TestRecord;
+  plan: TrainingPlan;
+  responsibilityAccepted: boolean;
+  responsibilityAcceptedAt: string;
+  createdAt: string;
+  updatedAt: string;
+}
+

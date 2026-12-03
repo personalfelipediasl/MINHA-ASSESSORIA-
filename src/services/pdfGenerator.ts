@@ -4,6 +4,91 @@ import { speedToPace } from '../calculations/vo2Calculator';
 import { calculatePaceZones, getVAMFromTest, calculateTanakaMaxHR } from '../calculations/paceCalculator';
 
 /**
+ * Sanitizes text for jsPDF built-in Helvetica (WinAnsiEncoding / Windows-1252).
+ * Prevents characters outside WinAnsi (such as subscripts "₂", emojis "🏁", arrows, etc.)
+ * from forcing jsPDF into UTF-16BE mode and corrupting accented Portuguese characters.
+ */
+function sanitizePdfText(raw: string | number | undefined | null): string {
+  if (raw === undefined || raw === null) return '';
+  let text = String(raw).normalize('NFC');
+
+  // Convert subscripts/superscripts into readable ASCII digits
+  const subSupMap: Record<string, string> = {
+    '₀': '0',
+    '₁': '1',
+    '₂': '2',
+    '₃': '3',
+    '₄': '4',
+    '₅': '5',
+    '₆': '6',
+    '₇': '7',
+    '₈': '8',
+    '₉': '9',
+    '⁰': '0',
+    '¹': '1',
+    '²': '2',
+    '³': '3',
+    '⁴': '4',
+    '⁵': '5',
+    '⁶': '6',
+    '⁷': '7',
+    '⁸': '8',
+    '⁹': '9',
+  };
+  text = text.replace(/[₀-₉⁰¹²³⁴-⁹]/g, (ch) => subSupMap[ch] ?? '');
+
+  // Replace common Unicode punctuation/symbols with WinAnsi-safe equivalents
+  text = text
+    .replace(/\u00A0/g, ' ')
+    .replace(/[\u2212]/g, '-')
+    .replace(/→/g, '->')
+    .replace(/←/g, '<-')
+    .replace(/≥/g, '>=')
+    .replace(/≤/g, '<=')
+    .replace(/≈/g, '~')
+    .replace(/[★☆]/g, '*')
+    .replace(/[✓✔☑]/g, '[OK]')
+    .replace(/[✕✖]/g, 'x');
+
+  // Remove surrogate pairs (emojis like 🏁, 🔥, ⚡, etc.) and variation selectors
+  text = text.replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]/g, '');
+  text = text.replace(/[\uFE00-\uFE0F\u200D]/g, '');
+
+  // Keep only characters supported by PDF WinAnsiEncoding:
+  // ASCII printable (0x20-0x7E), Latin-1 Supplement (0xA0-0xFF), and WinAnsi extras (0x2013, 0x2014, 0x2018-0x201A, 0x201C-0x201E, 0x2022, 0x2026, 0x20AC, 0x2122)
+  const allowedExtras = new Set([
+    0x2013, // –
+    0x2014, // —
+    0x2018, // ‘
+    0x2019, // ’
+    0x201a, // ‚
+    0x201c, // “
+    0x201d, // ”
+    0x201e, // „
+    0x2022, // •
+    0x2026, // …
+    0x20ac, // €
+    0x2122, // ™
+  ]);
+
+  let cleaned = '';
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (
+      (code >= 0x20 && code <= 0x7e) ||
+      (code >= 0xa0 && code <= 0xff) ||
+      allowedExtras.has(code) ||
+      code === 0x0a
+    ) {
+      cleaned += text[i];
+    }
+  }
+
+  // Collapse double spaces caused by stripped emojis while keeping intentional spacing tidy
+  return cleaned.replace(/[ \t]{2,}/g, ' ').trim();
+}
+
+/**
  * Extracts and calculates detailed speeds, paces and stimulus breakdown for continuous and interval sessions.
  */
 function getSessionExecutionDetails(session: WorkoutSession, refSpeedKmH: number) {
@@ -55,7 +140,7 @@ function getSessionExecutionDetails(session: WorkoutSession, refSpeedKmH: number
     const avgPace = speedToPace(avgSpeed);
 
     return {
-      isInterval: true,
+      isInterval: true as const,
       workCount,
       workTimeStr,
       workSpeed,
@@ -81,15 +166,15 @@ function getSessionExecutionDetails(session: WorkoutSession, refSpeedKmH: number
   const minSpeed = Number((targetSpeed * 0.97).toFixed(1));
   const maxSpeed = Number((targetSpeed * 1.03).toFixed(1));
   const targetPace = firstWork?.targetPaceMinPerKm || speedToPace(targetSpeed);
-  const minPace = speedToPace(maxSpeed);
-  const maxPace = speedToPace(minSpeed);
+  const minPaceClean = speedToPace(maxSpeed).replace(' /km', '');
+  const maxPaceClean = speedToPace(minSpeed).replace(' /km', '');
 
   return {
-    isInterval: false,
+    isInterval: false as const,
     targetSpeed,
     speedRange: `${minSpeed} a ${maxSpeed} km/h`,
     targetPace,
-    paceRange: `${minPace} a ${maxPace}`,
+    paceRange: `${minPaceClean} a ${maxPaceClean} /km`,
     warmupSpeed,
     warmupPace,
     warmupDurMin,
@@ -99,11 +184,11 @@ function getSessionExecutionDetails(session: WorkoutSession, refSpeedKmH: number
   };
 }
 
-export function generateTrainingPlanPDF(
+function buildTrainingPlanPDFDoc(
   profile: UserProfile,
   plan: TrainingPlan,
   latestTest?: VO2TestRecord | null,
-  allTests: VO2TestRecord[] = []
+  _allTests: VO2TestRecord[] = []
 ) {
   const doc = new jsPDF({
     orientation: 'portrait',
@@ -111,40 +196,51 @@ export function generateTrainingPlanPDF(
     format: 'a4',
   });
 
-  const pageWidth = doc.internal.pageSize.getWidth();
-  const pageHeight = doc.internal.pageSize.getHeight();
+  const pageWidth = doc.internal.pageSize.getWidth();   // 210 mm
+  const pageHeight = doc.internal.pageSize.getHeight(); // 297 mm
   const margin = 12;
-  const contentWidth = pageWidth - margin * 2;
+  const contentWidth = pageWidth - margin * 2;          // 186 mm
+  const bottomSafeLimit = pageHeight - 16;              // 281 mm
   let y = 14;
   let pageNumber = 1;
+
+  // Safe wrappers that guarantee WinAnsi sanitization before measuring or drawing
+  const safeSplit = (text: string, maxWidth: number): string[] => {
+    const clean = sanitizePdfText(text);
+    if (!clean) return [''];
+    return doc.splitTextToSize(clean, maxWidth);
+  };
+
+  const safeText = (
+    text: string | string[],
+    xPos: number,
+    yPos: number,
+    options?: Parameters<jsPDF['text']>[3]
+  ) => {
+    const clean = Array.isArray(text)
+      ? text.map((line) => sanitizePdfText(line))
+      : sanitizePdfText(text);
+    doc.text(clean, xPos, yPos, options);
+  };
 
   const vam = getVAMFromTest(latestTest);
   const effectiveRefSpeed = plan.referenceSpeedKmH || vam || 10.0;
   const maxHR = calculateTanakaMaxHR(profile.age);
   const paceZones = calculatePaceZones(latestTest, profile.age);
 
-  // Helper to add new page with consistent page counter
-  const checkPageBreak = (neededHeight: number) => {
-    if (y + neededHeight > pageHeight - 16) {
-      // Add footer to current page before switching
-      drawPageFooter();
-      doc.addPage();
-      pageNumber += 1;
-      y = 16;
-      drawMiniHeader();
-    }
-  };
-
   const drawPageFooter = () => {
+    doc.setDrawColor(225, 225, 225);
+    doc.line(margin, pageHeight - 12, pageWidth - margin, pageHeight - 12);
+
     doc.setFont('helvetica', 'italic');
     doc.setFontSize(7);
-    doc.setTextColor(130, 130, 130);
-    doc.text(
+    doc.setTextColor(120, 120, 120);
+    safeText(
       'Minha Assessoria — Planilha de Corrida Individualizada | Prescrição Fisiológica por: Felipe Dias Lopes F.',
       margin,
-      pageHeight - 8
+      pageHeight - 7.5
     );
-    doc.text(`Página ${pageNumber}`, pageWidth - margin - 15, pageHeight - 8);
+    safeText(`Página ${pageNumber}`, pageWidth - margin, pageHeight - 7.5, { align: 'right' });
   };
 
   const drawMiniHeader = () => {
@@ -156,8 +252,22 @@ export function generateTrainingPlanPDF(
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(7.5);
     doc.setTextColor(255, 255, 255);
-    doc.text(`MINHA ASSESSORIA • ATLETA: ${profile.name.toUpperCase()} • OBJETIVO: ${profile.targetDistance.toUpperCase()}`, margin, 6.5);
+    const headerLines = safeSplit(
+      `MINHA ASSESSORIA • ATLETA: ${profile.name.toUpperCase()} • OBJETIVO: ${profile.targetDistance.toUpperCase()}`,
+      contentWidth
+    );
+    safeText(headerLines[0], margin, 6.5);
     y = 16;
+  };
+
+  const checkPageBreak = (neededHeight: number) => {
+    if (y + neededHeight > bottomSafeLimit) {
+      drawPageFooter();
+      doc.addPage();
+      pageNumber += 1;
+      y = 16;
+      drawMiniHeader();
+    }
   };
 
   // ==========================================
@@ -176,99 +286,130 @@ export function generateTrainingPlanPDF(
   doc.setTextColor(255, 255, 255);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(16);
-  doc.text('MINHA ASSESSORIA', margin, 14);
+  safeText('MINHA ASSESSORIA', margin, 14);
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8.5);
   doc.setTextColor(210, 210, 210);
-  doc.text('Planilha de Treinamento Individualizado com Velocidades e Paces', margin, 21);
-  doc.text(`Data de Emissão: ${new Date().toLocaleDateString('pt-BR')} • FCmax Estimada: ${maxHR} bpm`, margin, 26.5);
+  safeText('Planilha de Treinamento Individualizado com Velocidades e Paces', margin, 21);
+  safeText(
+    `Data de Emissão: ${new Date().toLocaleDateString('pt-BR')} • FCmax Estimada: ${maxHR} bpm`,
+    margin,
+    26.5
+  );
 
   doc.setTextColor(255, 85, 0);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(9.5);
-  doc.text('PRESCRIÇÃO CIENTÍFICA', pageWidth - margin - 52, 17);
+  safeText('PRESCRIÇÃO CIENTÍFICA', pageWidth - margin, 17, { align: 'right' });
 
   y = 38;
 
-  // 1. Runner Profile Box
-  doc.setFillColor(246, 246, 246);
-  doc.roundedRect(margin, y, contentWidth, 22, 1.5, 1.5, 'F');
-  doc.setDrawColor(225, 225, 225);
-  doc.roundedRect(margin, y, contentWidth, 22, 1.5, 1.5, 'S');
+  // 1. Runner Profile Box (dynamic height so text never overflows)
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9.5);
+  const profileTitleLines = safeSplit(`ATLETA: ${profile.name.toUpperCase()}`, contentWidth - 8);
 
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8);
+  const profileRow1Lines = safeSplit(
+    `Idade: ${profile.age} anos  |  Gênero: ${profile.gender === 'masculino' ? 'Masculino' : 'Feminino'}  |  Nível: ${profile.level.toUpperCase()}  |  Frequência: ${profile.weeklyFrequency}x por semana`,
+    contentWidth - 8
+  );
+  const targetDateStr =
+    profile.hasTargetDate && profile.targetDate
+      ? `  |  Data da Prova: ${new Date(profile.targetDate).toLocaleDateString('pt-BR')}`
+      : '';
+  const targetDistLabel =
+    profile.targetDistance === 'outro' && profile.customDistanceKm
+      ? `${profile.customDistanceKm} KM`
+      : profile.targetDistance.toUpperCase();
+  const profileRow2Lines = safeSplit(
+    `Objetivo: ${targetDistLabel} (${plan.targetDistanceKm} km)  |  Ciclo: ${plan.totalWeeks} semanas${targetDateStr}`,
+    contentWidth - 8
+  );
+
+  const profileBoxHeight =
+    6 + profileTitleLines.length * 4.5 + profileRow1Lines.length * 4 + profileRow2Lines.length * 4 + 2;
+
+  doc.setFillColor(246, 246, 246);
+  doc.roundedRect(margin, y, contentWidth, profileBoxHeight, 1.5, 1.5, 'F');
+  doc.setDrawColor(225, 225, 225);
+  doc.roundedRect(margin, y, contentWidth, profileBoxHeight, 1.5, 1.5, 'S');
+
+  let boxY = y + 5.5;
   doc.setTextColor(20, 20, 20);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(9.5);
-  doc.text(`ATLETA: ${profile.name.toUpperCase()}`, margin + 4, y + 5.5);
+  safeText(profileTitleLines, margin + 4, boxY);
+  boxY += profileTitleLines.length * 4.5 + 0.5;
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8);
   doc.setTextColor(60, 60, 60);
-  doc.text(
-    `Idade: ${profile.age} anos  |  Gênero: ${profile.gender === 'masculino' ? 'Masculino' : 'Feminino'}  |  Nível: ${profile.level.toUpperCase()}  |  Frequência: ${profile.weeklyFrequency}x por semana`,
-    margin + 4,
-    y + 11.5
-  );
+  safeText(profileRow1Lines, margin + 4, boxY);
+  boxY += profileRow1Lines.length * 4 + 0.5;
+  safeText(profileRow2Lines, margin + 4, boxY);
 
-  const targetDateStr = profile.hasTargetDate && profile.targetDate
-    ? `  |  Data da Prova: ${new Date(profile.targetDate).toLocaleDateString('pt-BR')}`
-    : '';
-  doc.text(
-    `Objetivo: ${profile.targetDistance.toUpperCase()} (${plan.targetDistanceKm} km)  |  Ciclo: ${plan.totalWeeks} semanas${targetDateStr}`,
-    margin + 4,
-    y + 17
-  );
+  y += profileBoxHeight + 4;
 
-  y += 26;
-
-  // 2. Physiological Reference Box (Highlighted with Cooper / VAM)
-  doc.setFillColor(238, 242, 247);
-  doc.roundedRect(margin, y, contentWidth, 24, 1.5, 1.5, 'F');
-  doc.setDrawColor(200, 215, 230);
-  doc.roundedRect(margin, y, contentWidth, 24, 1.5, 1.5, 'S');
-
-  doc.setTextColor(255, 85, 0);
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(9);
-  doc.text('CALIBRAÇÃO FISIOLÓGICA & VELOCIDADE AERÓBICA MÁXIMA (VAM)', margin + 4, y + 5.5);
-
-  doc.setTextColor(30, 30, 30);
+  // 2. Physiological Reference Box (dynamic height)
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8);
+  let physioRow1Lines: string[];
+  let physioRow2Lines: string[];
 
   if (latestTest) {
     const testDate = new Date(latestTest.date).toLocaleDateString('pt-BR');
     const isCooper = latestTest.protocol === 'cooper';
     const protocolName = isCooper ? 'Teste de Cooper (12 min)' : 'Teste Incremental (Esteira)';
-    const cooperDetails = isCooper && latestTest.cooperDistanceMeters
-      ? `  |  Distância no teste: ${latestTest.cooperDistanceMeters}m (Pace: ${latestTest.cooperPaceMinPerKm || speedToPace(vam)})`
-      : '';
+    const cooperDetails =
+      isCooper && latestTest.cooperDistanceMeters
+        ? `  |  Distância no teste: ${latestTest.cooperDistanceMeters}m (Pace: ${latestTest.cooperPaceMinPerKm || speedToPace(vam)})`
+        : '';
 
-    doc.text(
-      `VO₂max: ${latestTest.vo2max.toFixed(2)} ml/kg/min  |  Classificação: ${latestTest.classification.toUpperCase()}  |  VAM Referência: ${vam.toFixed(1)} km/h (${speedToPace(vam)})`,
-      margin + 4,
-      y + 12
+    physioRow1Lines = safeSplit(
+      `VO2max: ${latestTest.vo2max.toFixed(2)} ml/kg/min  |  Classificação: ${latestTest.classification.toUpperCase()}  |  VAM Referência: ${vam.toFixed(1)} km/h (${speedToPace(vam)})`,
+      contentWidth - 8
     );
-    doc.text(
+    physioRow2Lines = safeSplit(
       `Protocolo Executado: ${protocolName} (${testDate})${cooperDetails}`,
-      margin + 4,
-      y + 18
+      contentWidth - 8
     );
   } else {
-    doc.text(
-      `VO₂max Estimado: ${effectiveRefSpeed * 3.5} ml/kg/min (Provisório)  |  VAM Referência: ${effectiveRefSpeed.toFixed(1)} km/h (${speedToPace(effectiveRefSpeed)})`,
-      margin + 4,
-      y + 12
+    physioRow1Lines = safeSplit(
+      `VO2max Estimado: ${(effectiveRefSpeed * 3.5).toFixed(1)} ml/kg/min (Provisório)  |  VAM Referência: ${effectiveRefSpeed.toFixed(1)} km/h (${speedToPace(effectiveRefSpeed)})`,
+      contentWidth - 8
     );
-    doc.text(
+    physioRow2Lines = safeSplit(
       'Atenção: Recomendamos realizar o Teste de Cooper (12 min) para calibrar as velocidades individuais com precisão máxima.',
-      margin + 4,
-      y + 18
+      contentWidth - 8
     );
   }
 
-  y += 28;
+  const physioBoxHeight =
+    7 + physioRow1Lines.length * 4 + physioRow2Lines.length * 4 + 3;
+
+  doc.setFillColor(238, 242, 247);
+  doc.roundedRect(margin, y, contentWidth, physioBoxHeight, 1.5, 1.5, 'F');
+  doc.setDrawColor(200, 215, 230);
+  doc.roundedRect(margin, y, contentWidth, physioBoxHeight, 1.5, 1.5, 'S');
+
+  let physioY = y + 5.5;
+  doc.setTextColor(255, 85, 0);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9);
+  safeText('CALIBRAÇÃO FISIOLÓGICA & VELOCIDADE AERÓBICA MÁXIMA (VAM)', margin + 4, physioY);
+  physioY += 5.5;
+
+  doc.setTextColor(30, 30, 30);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8);
+  safeText(physioRow1Lines, margin + 4, physioY);
+  physioY += physioRow1Lines.length * 4 + 0.5;
+  safeText(physioRow2Lines, margin + 4, physioY);
+
+  y += physioBoxHeight + 5;
 
   // 3. Training Pace Zones Quick Table (Z1 - Z5)
   doc.setFillColor(18, 18, 18);
@@ -276,9 +417,16 @@ export function generateTrainingPlanPDF(
   doc.setTextColor(255, 255, 255);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(8);
-  doc.text('TABELA DE REFERÊNCIA DAS ZONAS DE RITMO E VELOCIDADE (Z1 A Z5)', margin + 3, y + 4.2);
+  safeText('TABELA DE REFERÊNCIA DAS ZONAS DE RITMO E VELOCIDADE (Z1 A Z5)', margin + 3, y + 4.2);
 
   y += 7;
+
+  // Clean column coordinates inside margin (12) .. margin + contentWidth (198)
+  const colZonaX = margin + 2;      // 14 (width ~13)
+  const colNomeX = margin + 16;     // 28 (width ~42)
+  const colVelX = margin + 62;      // 74 (width ~34)
+  const colPaceX = margin + 98;     // 110 (width ~40)
+  const colHrX = margin + 140;      // 152 (width ~44 -> ends at 196, inside 198!)
 
   // Table header
   doc.setFillColor(235, 235, 235);
@@ -286,71 +434,82 @@ export function generateTrainingPlanPDF(
   doc.setTextColor(40, 40, 40);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(6.8);
-  doc.text('ZONA', margin + 2, y + 3.8);
-  doc.text('NOME / OBJETIVO', margin + 18, y + 3.8);
-  doc.text('VELOCIDADE (km/h)', margin + 70, y + 3.8);
-  doc.text('PACE RECOMENDADO', margin + 105, y + 3.8);
-  doc.text('FAIXA CARDÍACA', margin + 143, y + 3.8);
+  safeText('ZONA', colZonaX, y + 3.8);
+  safeText('NOME / OBJETIVO', colNomeX, y + 3.8);
+  safeText('VELOCIDADE', colVelX, y + 3.8);
+  safeText('PACE RECOMENDADO', colPaceX, y + 3.8);
+  safeText('FAIXA CARDÍACA', colHrX, y + 3.8);
 
   y += 5.5;
 
   paceZones.forEach((z) => {
     doc.setFillColor(252, 252, 252);
-    doc.rect(margin, y, contentWidth, 5.2, 'F');
+    doc.rect(margin, y, contentWidth, 5.4, 'F');
     doc.setDrawColor(230, 230, 230);
-    doc.line(margin, y + 5.2, margin + contentWidth, y + 5.2);
+    doc.line(margin, y + 5.4, margin + contentWidth, y + 5.4);
 
     doc.setTextColor(255, 85, 0);
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(7);
-    doc.text(z.zone, margin + 2, y + 3.8);
+    safeText(z.zone, colZonaX, y + 3.8);
 
     doc.setTextColor(40, 40, 40);
     doc.setFont('helvetica', 'bold');
-    doc.text(z.shortName, margin + 18, y + 3.8);
+    const shortNameLines = safeSplit(z.shortName, 42);
+    safeText(shortNameLines[0], colNomeX, y + 3.8);
 
     doc.setFont('helvetica', 'normal');
-    doc.text(`${z.speedRangeKmH} km/h`, margin + 70, y + 3.8);
+    // z.speedRangeKmH already includes "km/h"
+    safeText(z.speedRangeKmH, colVelX, y + 3.8);
 
     doc.setFont('helvetica', 'bold');
     doc.setTextColor(20, 20, 20);
-    doc.text(`${z.paceRangeClean} /km`, margin + 105, y + 3.8);
+    // Format pace range cleanly without duplicate "/km"
+    const cleanPaceRange = `${z.paceRangeClean.replace(/ \/km/g, '')} /km`;
+    safeText(cleanPaceRange, colPaceX, y + 3.8);
 
     doc.setFont('helvetica', 'normal');
     doc.setTextColor(80, 80, 80);
-    doc.text(`${z.hrPercentClean} (${z.estimatedHR})`, margin + 143, y + 3.8);
+    const cleanHrText = `${z.hrPercentClean.replace(/ - /g, '-')} (${z.estimatedHR.replace(/ - /g, '-')})`;
+    const hrLines = safeSplit(cleanHrText, 44);
+    safeText(hrLines[0], colHrX, y + 3.8);
 
-    y += 5.2;
+    y += 5.4;
   });
 
   y += 6;
 
   // ==========================================
-  // 4. DETAILED WEEKLY MICROCROCYCLES & WORKOUTS
+  // 4. DETAILED WEEKLY MICROCYCLES & WORKOUTS
   // ==========================================
+  checkPageBreak(16);
   doc.setTextColor(18, 18, 18);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(11);
-  doc.text('PRESCRIÇÃO DETALHADA DAS SESSÕES DE TREINO', margin, y);
-  y += 4.5;
+  safeText('PRESCRIÇÃO DETALHADA DAS SESSÕES DE TREINO', margin, y);
+  y += 5;
 
-  // Print all planned weeks with complete details
+  // Print all planned weeks with complete details and strict boundary wrapping
   plan.weeks.forEach((week) => {
-    checkPageBreak(30);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8);
+    const weekBannerLines = safeSplit(
+      `SEMANA ${week.weekNumber} — FASE ${week.phaseName.toUpperCase()}  |  Volume Alvo: ${week.targetVolumeKm} km (~${week.targetDurationMin} min)  |  ${week.focus}`,
+      contentWidth - 6
+    );
+    const weekBannerHeight = 3.2 + weekBannerLines.length * 3.8;
+
+    checkPageBreak(weekBannerHeight + 22);
 
     // Week Banner
     doc.setFillColor(22, 22, 22);
-    doc.roundedRect(margin, y, contentWidth, 6.5, 1, 1, 'F');
+    doc.roundedRect(margin, y, contentWidth, weekBannerHeight, 1, 1, 'F');
     doc.setTextColor(255, 255, 255);
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(8);
-    doc.text(
-      `SEMANA ${week.weekNumber} — FASE ${week.phaseName.toUpperCase()}  |  Volume Alvo: ${week.targetVolumeKm} km (~${week.targetDurationMin} min)  |  ${week.focus}`,
-      margin + 3,
-      y + 4.4
-    );
+    safeText(weekBannerLines, margin + 3, y + 4.4);
 
-    y += 8;
+    y += weekBannerHeight + 2;
 
     // Sessions for this week
     week.sessions.forEach((session) => {
@@ -359,14 +518,20 @@ export function generateTrainingPlanPDF(
       const details = getSessionExecutionDetails(session, effectiveRefSpeed);
 
       if (isRest) {
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(8);
+        const restTitleLines = safeSplit(`${session.dayName}: ${session.title}`, contentWidth - 10);
+
         doc.setFont('helvetica', 'italic');
         doc.setFontSize(7);
-        const restLines = doc.splitTextToSize(
-          session.executionGuidance || 'Descanso total ou recuperação passiva. Hidratação adequada, sono reparador e regeneração neuromuscular.',
-          contentWidth - 14
+        const restLines = safeSplit(
+          session.executionGuidance ||
+            'Descanso total ou recuperação passiva. Hidratação adequada, sono reparador e regeneração neuromuscular.',
+          contentWidth - 10
         );
-        const cardHeight = 8 + restLines.length * 3.5;
-        checkPageBreak(cardHeight + 2);
+
+        const cardHeight = 4 + restTitleLines.length * 3.8 + restLines.length * 3.4 + 2;
+        checkPageBreak(cardHeight + 2.5);
 
         // Card Background
         doc.setFillColor(249, 249, 249);
@@ -382,35 +547,97 @@ export function generateTrainingPlanPDF(
         doc.setTextColor(50, 50, 50);
         doc.setFont('helvetica', 'bold');
         doc.setFontSize(8);
-        doc.text(`${session.dayName}: ${session.title}`, margin + 5, y + 4.8);
+        safeText(restTitleLines, margin + 5, y + 4.6);
 
         // Rest guidance text
         doc.setFont('helvetica', 'italic');
         doc.setFontSize(7);
         doc.setTextColor(110, 110, 110);
-        doc.text(restLines, margin + 5, y + 8.8);
+        safeText(restLines, margin + 5, y + 4.6 + restTitleLines.length * 3.8 + 0.5);
 
         y += cardHeight + 2.5;
         return;
       }
 
       // Non-rest sessions (Interval, Simulado, Continuous)
+      // Pre-measure ALL text blocks so nothing can ever overflow the box or page!
+      const innerWidth = contentWidth - 10; // 176 mm (margin+5 .. margin+contentWidth-5)
+      const innerBoxWidth = contentWidth - 9; // 177 mm
+      const innerBoxTextWidth = innerBoxWidth - 4; // 173 mm
+
+      // Session Header: split left title (max ~94mm) and right metadata (max ~78mm)
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(7.2);
+      const metaText = `${session.estimatedDistanceKm} km  |  ~${session.estimatedDurationMin} min  |  ${session.intensityLabel}`;
+      const metaLines = safeSplit(metaText, 78);
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8);
+      const titleMaxW = metaLines.length === 1 ? Math.max(82, innerWidth - Math.min(82, doc.getTextWidth(sanitizePdfText(metaText)) + 6)) : 94;
+      const titleLines = safeSplit(`${session.dayName}: ${session.title}`, titleMaxW);
+      const headerRows = Math.max(titleLines.length, metaLines.length);
+      const headerBlockHeight = headerRows * 3.8 + 1.5;
+
+      // Inner Highlight Box content
+      let boxLines1: string[] = [];
+      let boxLines2: string[] = [];
+      let innerBoxHeight = 0;
+
+      if (details.isInterval) {
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(7.1);
+        boxLines1 = safeSplit(
+          `TIROS / ESTÍMULOS: ${details.workCount}x de ${details.workTimeStr}  @  Velocidade: ${details.workSpeed} km/h  |  Pace: ${details.workPace}`,
+          innerBoxTextWidth
+        );
+
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(6.8);
+        boxLines2 = safeSplit(
+          `PAUSA ATIVA: ${details.recTimeStr} trote leve  @  Velocidade: ${details.recSpeed} km/h  |  Pace: ${details.recPace}`,
+          innerBoxTextWidth
+        );
+
+        innerBoxHeight = 3.5 + boxLines1.length * 3.5 + boxLines2.length * 3.4 + 2;
+      } else if (isSimulado) {
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(7.1);
+        boxLines1 = safeSplit(
+          `RITMO ALVO DO SIMULADO: Pace ${details.targetPace}  |  Velocidade Alvo: ${details.targetSpeed} km/h (Distância: ${session.simuladoTargetDistanceKm || session.estimatedDistanceKm} km)`,
+          innerBoxTextWidth
+        );
+        innerBoxHeight = 3.2 + boxLines1.length * 3.6 + 1.8;
+      } else {
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(7.1);
+        boxLines1 = safeSplit(
+          `Pace Recomendado: ${details.targetPace} (Faixa: ${details.paceRange})  |  Velocidade Média: ${details.targetSpeed} km/h (${details.speedRange})`,
+          innerBoxTextWidth
+        );
+        innerBoxHeight = 3.2 + boxLines1.length * 3.6 + 1.8;
+      }
+
+      // Warmup / Cooldown / Average summary lines
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(6.7);
+      const warmupText = details.isInterval
+        ? `Aquecimento: ${details.warmupDurMin} min @ ${details.warmupSpeed} km/h (${details.warmupPace})  |  Desaquecimento: ${details.cooldownDurMin} min @ ${details.cooldownSpeed} km/h (${details.cooldownPace})  |  Média Global: ${details.avgSpeed} km/h (${details.avgPace})`
+        : `Aquecimento: ${details.warmupDurMin} min @ ${details.warmupSpeed} km/h (${details.warmupPace})  |  Desaquecimento: ${details.cooldownDurMin} min @ ${details.cooldownSpeed} km/h (${details.cooldownPace})`;
+      const warmupLines = safeSplit(warmupText, innerWidth);
+      const warmupHeight = warmupLines.length * 3.3 + 1.2;
+
+      // Guidance lines
       doc.setFont('helvetica', 'italic');
       doc.setFontSize(6.6);
-      const guidanceLines = doc.splitTextToSize(
+      const guidanceLines = safeSplit(
         `Orientação do Treinador: ${session.executionGuidance}`,
-        contentWidth - 12
+        innerWidth
       );
       const guidanceHeight = guidanceLines.length * 3.2;
 
-      let cardHeight = 0;
-      if (details.isInterval) {
-        cardHeight = 24 + guidanceHeight;
-      } else {
-        cardHeight = 20 + guidanceHeight;
-      }
+      const cardHeight = 3.5 + headerBlockHeight + innerBoxHeight + 2 + warmupHeight + guidanceHeight + 2.5;
 
-      checkPageBreak(cardHeight + 2);
+      checkPageBreak(cardHeight + 2.5);
 
       // Card Background
       if (isSimulado) {
@@ -435,115 +662,65 @@ export function generateTrainingPlanPDF(
       }
       doc.rect(margin, y, 2.5, cardHeight, 'F');
 
-      // Header of Session: Day + Title
+      // Header of Session: Day + Title (left) & Metadata (right)
       doc.setTextColor(20, 20, 20);
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(8);
-      doc.text(`${session.dayName}: ${session.title}`, margin + 5, y + 4.5);
+      safeText(titleLines, margin + 5, y + 4.5);
 
-      // Metadata on right top
       doc.setFont('helvetica', 'bold');
-      doc.setFontSize(7.3);
+      doc.setFontSize(7.2);
       doc.setTextColor(isSimulado ? 230 : 255, isSimulado ? 60 : 85, 0);
-      doc.text(
-        `${session.estimatedDistanceKm} km  |  ~${session.estimatedDurationMin} min  |  ${session.intensityLabel}`,
-        pageWidth - margin - 4,
-        y + 4.5,
-        { align: 'right' }
-      );
+      safeText(metaLines, pageWidth - margin - 4, y + 4.5, { align: 'right' });
 
-      let curY = y + 6.5;
+      let curY = y + 3.5 + headerBlockHeight;
 
       if (details.isInterval) {
-        // INTERVAL WORKOUT DISPLAY
         doc.setFillColor(255, 245, 238);
-        doc.roundedRect(margin + 5, curY, contentWidth - 9, 11.5, 1, 1, 'F');
+        doc.roundedRect(margin + 5, curY, innerBoxWidth, innerBoxHeight, 1, 1, 'F');
 
         doc.setTextColor(190, 50, 0);
         doc.setFont('helvetica', 'bold');
-        doc.setFontSize(7.2);
-        doc.text(
-          `TIROS / ESTÍMULOS: ${details.workCount}x de ${details.workTimeStr}  @  Velocidade: ${details.workSpeed} km/h  |  Pace do Tiro: ${details.workPace}`,
-          margin + 7,
-          curY + 4.2
-        );
+        doc.setFontSize(7.1);
+        safeText(boxLines1, margin + 7, curY + 4);
 
         doc.setTextColor(70, 70, 70);
         doc.setFont('helvetica', 'normal');
         doc.setFontSize(6.8);
-        doc.text(
-          `PAUSA ATIVA: ${details.recTimeStr} trote leve  @  Velocidade: ${details.recSpeed} km/h (Pace: ${details.recPace})`,
-          margin + 7,
-          curY + 8.8
-        );
+        safeText(boxLines2, margin + 7, curY + 4 + boxLines1.length * 3.5 + 0.5);
+      } else if (isSimulado) {
+        doc.setFillColor(255, 238, 225);
+        doc.roundedRect(margin + 5, curY, innerBoxWidth, innerBoxHeight, 1, 1, 'F');
 
-        curY += 13.5;
-
-        // Warmup + Cooldown + Global Average Speed/Pace
-        doc.setFont('helvetica', 'normal');
-        doc.setFontSize(6.7);
-        doc.setTextColor(80, 80, 80);
-        doc.text(
-          `Aquecimento: ${details.warmupDurMin} min @ ${details.warmupSpeed} km/h (${details.warmupPace})  |  Desaquecimento: ${details.cooldownDurMin} min @ ${details.cooldownSpeed} km/h (${details.cooldownPace})  |  Média Global: ${details.avgSpeed} km/h (${details.avgPace})`,
-          margin + 5,
-          curY
-        );
-
-        curY += 4.2;
-
-        // Guidance text completely printed without truncation
-        doc.setFont('helvetica', 'italic');
-        doc.setFontSize(6.6);
-        doc.setTextColor(95, 95, 95);
-        doc.text(guidanceLines, margin + 5, curY);
+        doc.setTextColor(200, 50, 0);
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(7.1);
+        safeText(boxLines1, margin + 7, curY + 4.2);
       } else {
-        // CONTINUOUS / SIMULADO RUN DISPLAY
-        if (isSimulado) {
-          doc.setFillColor(255, 238, 225);
-          doc.roundedRect(margin + 5, curY, contentWidth - 9, 7.5, 1, 1, 'F');
+        doc.setFillColor(242, 247, 252);
+        doc.roundedRect(margin + 5, curY, innerBoxWidth, innerBoxHeight, 1, 1, 'F');
 
-          doc.setTextColor(200, 50, 0);
-          doc.setFont('helvetica', 'bold');
-          doc.setFontSize(7.2);
-          doc.text(
-            `🏁 RITMO ALVO DO SIMULADO: Pace ${details.targetPace}   |   Velocidade Alvo: ${details.targetSpeed} km/h (Distância Específica: ${session.simuladoTargetDistanceKm || session.estimatedDistanceKm} km)`,
-            margin + 7,
-            curY + 4.8
-          );
-        } else {
-          doc.setFillColor(242, 247, 252);
-          doc.roundedRect(margin + 5, curY, contentWidth - 9, 7.5, 1, 1, 'F');
-
-          doc.setTextColor(10, 60, 140);
-          doc.setFont('helvetica', 'bold');
-          doc.setFontSize(7.2);
-          doc.text(
-            `Pace Recomendado: ${details.targetPace} (Faixa: ${details.paceRange} /km)   |   Velocidade Média Recomendada: ${details.targetSpeed} km/h (${details.speedRange})`,
-            margin + 7,
-            curY + 4.8
-          );
-        }
-
-        curY += 9.5;
-
-        // Warmup & Cooldown line
-        doc.setFont('helvetica', 'normal');
-        doc.setFontSize(6.7);
-        doc.setTextColor(80, 80, 80);
-        doc.text(
-          `Aquecimento: ${details.warmupDurMin} min @ ${details.warmupSpeed} km/h (${details.warmupPace})  |  Desaquecimento: ${details.cooldownDurMin} min @ ${details.cooldownSpeed} km/h (${details.cooldownPace})`,
-          margin + 5,
-          curY
-        );
-
-        curY += 4.2;
-
-        // Guidance text completely printed without truncation
-        doc.setFont('helvetica', 'italic');
-        doc.setFontSize(6.6);
-        doc.setTextColor(95, 95, 95);
-        doc.text(guidanceLines, margin + 5, curY);
+        doc.setTextColor(10, 60, 140);
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(7.1);
+        safeText(boxLines1, margin + 7, curY + 4.2);
       }
+
+      curY += innerBoxHeight + 3;
+
+      // Warmup & Cooldown
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(6.7);
+      doc.setTextColor(80, 80, 80);
+      safeText(warmupLines, margin + 5, curY);
+
+      curY += warmupHeight;
+
+      // Guidance text
+      doc.setFont('helvetica', 'italic');
+      doc.setFontSize(6.6);
+      doc.setTextColor(95, 95, 95);
+      safeText(guidanceLines, margin + 5, curY);
 
       y += cardHeight + 2.5;
     });
@@ -551,29 +728,80 @@ export function generateTrainingPlanPDF(
     y += 3;
   });
 
-  // Final Disclaimer Banner on the last page
-  checkPageBreak(18);
+  // Final Disclaimer Banner on the last page (wrapped with dynamic height)
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(6.8);
+  const disclaimerLines = safeSplit(
+    'Respeite os ritmos prescritos e a recuperação programada. Em caso de dores agudas persistentes ou mal-estar, interrompa a sessão. Hidratação recomendada: 400-600 ml/hora.',
+    contentWidth - 6
+  );
+  const disclaimerHeight = 7.5 + disclaimerLines.length * 3.4 + 2;
+
+  checkPageBreak(disclaimerHeight + 2);
   doc.setFillColor(245, 245, 245);
-  doc.roundedRect(margin, y, contentWidth, 12, 1, 1, 'F');
+  doc.roundedRect(margin, y, contentWidth, disclaimerHeight, 1, 1, 'F');
   doc.setDrawColor(255, 85, 0);
-  doc.roundedRect(margin, y, contentWidth, 12, 1, 1, 'S');
+  doc.roundedRect(margin, y, contentWidth, disclaimerHeight, 1, 1, 'S');
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(7);
   doc.setTextColor(255, 85, 0);
-  doc.text('ORIENTAÇÃO DE SEGURANÇA E ADAPTAÇÃO:', margin + 3, y + 4.5);
+  safeText('ORIENTAÇÃO DE SEGURANÇA E ADAPTAÇÃO:', margin + 3, y + 4.5);
 
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(6.5);
+  doc.setFontSize(6.8);
   doc.setTextColor(70, 70, 70);
-  doc.text(
-    'Respeite os ritmos prescritos e a recuperação programada. Em caso de dores agudas persistentes ou mal-estar, interrompa a sessão. Hidratação recomendada: 400-600 ml/hora.',
-    margin + 3,
-    y + 8.5
-  );
+  safeText(disclaimerLines, margin + 3, y + 8.3);
 
   drawPageFooter();
 
-  // Save the generated document
+  return doc;
+}
+
+export function generateTrainingPlanPDF(
+  profile: UserProfile,
+  plan: TrainingPlan,
+  latestTest?: VO2TestRecord | null,
+  allTests: VO2TestRecord[] = []
+) {
+  const doc = buildTrainingPlanPDFDoc(profile, plan, latestTest, allTests);
   doc.save(`MinhaAssessoria_Planilha_${profile.name.replace(/\s+/g, '_')}.pdf`);
+}
+
+export async function shareTrainingPlanPDF(
+  profile: UserProfile,
+  plan: TrainingPlan,
+  latestTest?: VO2TestRecord | null,
+  allTests: VO2TestRecord[] = []
+): Promise<{ status: 'shared' | 'downloaded' | 'cancelled' }> {
+  const doc = buildTrainingPlanPDFDoc(profile, plan, latestTest, allTests);
+  const fileName = `MinhaAssessoria_Planilha_${profile.name.replace(/\s+/g, '_')}.pdf`;
+  const pdfBlob = doc.output('blob');
+  const pdfFile = new File([pdfBlob], fileName, { type: 'application/pdf' });
+
+  const shareData = {
+    title: `Planilha de Treino — ${profile.name}`,
+    text: `Planilha individualizada (${profile.targetDistance.toUpperCase()} • ${plan.totalWeeks} semanas) gerada pelo Minha Assessoria.`,
+    files: [pdfFile],
+  };
+
+  try {
+    if (
+      typeof navigator !== 'undefined' &&
+      typeof navigator.share === 'function' &&
+      typeof navigator.canShare === 'function' &&
+      navigator.canShare({ files: [pdfFile] })
+    ) {
+      await navigator.share(shareData);
+      return { status: 'shared' };
+    }
+  } catch (err: any) {
+    if (err?.name === 'AbortError') {
+      return { status: 'cancelled' };
+    }
+  }
+
+  // Fallback: download the PDF file if native file sharing is unavailable
+  doc.save(fileName);
+  return { status: 'downloaded' };
 }
